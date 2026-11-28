@@ -2,9 +2,103 @@ const API_URL = `${window.location.origin}/api`;
 let stockState = { sewa: 0, titip: 0, loaded: false };
 let isSubmittingTx = false;
 let isVerifyingOtp = false;
+let isEmailVerified = false;
 let rfidScanTimer = null;
 let doorRedirectTimer = null;
 const otpCooldownTimers = {};
+
+function resetEmailVerification() {
+  isEmailVerified = false;
+  const badge = document.getElementById('email-verified-badge');
+  const box = document.getElementById('email-otp-verify-box');
+  const btn = document.getElementById('btn-send-email-verify');
+  if (badge) badge.classList.add('hidden');
+  if (box) box.classList.add('hidden');
+  if (btn) {
+    btn.classList.remove('hidden');
+    btn.disabled = false;
+    btn.innerText = 'Verifikasi';
+  }
+}
+
+async function requestEmailVerification() {
+  const emailEl = document.getElementById('email');
+  const btn = document.getElementById('btn-send-email-verify');
+  const email = emailEl ? emailEl.value.trim() : '';
+
+  if (!isValidEmail(email)) {
+    return showStatus('Masukkan format email yang valid terlebih dahulu.', false);
+  }
+
+  btn.disabled = true;
+  btn.innerText = '⏳ Mengecek...';
+
+  try {
+    const data = await safeFetchJSON(
+      `${API_URL}/verify-email/request`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      },
+      10000
+    );
+
+    if (data.alreadyVerified) {
+      isEmailVerified = true;
+      btn.classList.add('hidden');
+      document.getElementById('email-otp-verify-box').classList.add('hidden');
+      document.getElementById('email-verified-badge').classList.remove('hidden');
+      showStatus(data.message, true);
+    } else if (data.success) {
+      document.getElementById('email-otp-verify-box').classList.remove('hidden');
+      showStatus(data.message, true);
+      startOtpCooldown(btn, 'Kirim Ulang', 30);
+    }
+  } catch (err) {
+    showStatus(err.message, false);
+    btn.disabled = false;
+    btn.innerText = 'Verifikasi';
+  }
+}
+
+async function confirmEmailVerification() {
+  const email = document.getElementById('email').value.trim();
+  const otp = document.getElementById('email-verify-otp').value.replace(/\D/g, '');
+  const btn = document.getElementById('btn-confirm-email-verify');
+
+  if (!/^\d{4}$/.test(otp)) {
+    return showStatus('Masukkan 4 digit kode verifikasi dari email Anda.', false);
+  }
+
+  btn.disabled = true;
+  btn.innerText = '⏳...';
+
+  try {
+    const data = await safeFetchJSON(
+      `${API_URL}/verify-email/confirm`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, otp }),
+      },
+      10000
+    );
+
+    if (data.success) {
+      isEmailVerified = true;
+      document.getElementById('email-otp-verify-box').classList.add('hidden');
+      document.getElementById('btn-send-email-verify').classList.add('hidden');
+      document.getElementById('email-verified-badge').classList.remove('hidden');
+      showStatus(data.message, true);
+    }
+  } catch (err) {
+    showStatus(err.message, false);
+  } finally {
+    btn.disabled = false;
+    btn.innerText = 'Konfirmasi';
+  }
+}
 
 function clearRfidTimer() {
   if (rfidScanTimer) {
@@ -259,7 +353,7 @@ function isValidAccountNumber(noRek) {
 }
 
 function bindNumericSanitizer() {
-  ['no_rek', 'ret_otp', 'retrieve-otp'].forEach((id) => {
+  ['no_rek', 'email-verify-otp', 'ret_otp', 'retrieve-otp'].forEach((id) => {
     const el = document.getElementById(id);
     if (!el) return;
     el.addEventListener('input', () => {
@@ -302,8 +396,8 @@ function updatePricePreview() {
 
   document.getElementById('preview-method-badge').innerText = `Saldo ${method}`;
   document.getElementById('preview-service-label').innerText = isSewa
-    ? 'Biaya Sewa (Maks. 48 Jam)'
-    : 'Biaya Penitipan (Maks. 72 Jam)';
+    ? 'Biaya Sewa (48 Jam | Denda Rp 2.000/hari, maks. 10 hari)'
+  : 'Biaya Penitipan (24 Jam | Denda Rp 1.000/hari, maks. 3 hari)';
   document.getElementById('preview-biaya').innerText = formatRupiah(biaya);
   document.getElementById('preview-deposit').innerText = formatRupiah(deposit);
   document.getElementById('preview-total').innerText = formatRupiah(total);
@@ -543,6 +637,9 @@ async function handleNewTransaction(e) {
   const noRek = document.getElementById('no_rek').value.replace(/\D/g, '');
   const type = selectedTypeEl.value;
 
+  if (!isEmailVerified) {
+    return showStatus('Silakan verifikasi email aktif Anda terlebih dahulu dengan menekan tombol "Verifikasi".', false);
+  }
   if (nama.length < 2) {
     return showStatus('Nama lengkap minimal terdiri dari 2 karakter.', false);
   }
@@ -607,6 +704,7 @@ async function handleNewTransaction(e) {
 
       showStatus(`${data.message} | Saldo ${r.bank} terpotong ${formatRupiah(r.total_bayar)}.`, true);
       document.getElementById('form-new').reset();
+      resetEmailVerification();
     } else {
       closePaymentModal();
       showStatus(data.message || 'Transaksi gagal diproses.', false);
@@ -668,6 +766,15 @@ async function requestOTP(e, type, emailInputId) {
   } catch (err) {
     console.error(err);
     showStatus(err.message || 'Gagal terhubung ke server backend.', false);
+
+    const noticeBox = document.getElementById('confiscated-notice-box');
+    if (noticeBox) {
+      if (type === 'TITIP' && /diamankan oleh Admin/i.test(err.message || '')) {
+        noticeBox.classList.remove('hidden');
+      } else {
+        noticeBox.classList.add('hidden');
+      }
+    }
     if (btnEl) {
       btnEl.disabled = false;
       btnEl.classList.remove('opacity-60', 'cursor-not-allowed');
@@ -723,6 +830,15 @@ async function verifyOTP(e, type, emailInputId, otpInputId) {
   } catch (err) {
     console.error(err);
     showStatus(err.message || 'Gagal terhubung ke server backend.', false);
+
+    const noticeBox = document.getElementById('confiscated-notice-box');
+    if (noticeBox) {
+      if (type === 'TITIP' && /diamankan oleh Admin/i.test(err.message || '')) {
+        noticeBox.classList.remove('hidden');
+      } else {
+        noticeBox.classList.add('hidden');
+      }
+    }
   } finally {
     isVerifyingOtp = false;
     if (btnEl) {

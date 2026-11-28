@@ -1,4 +1,5 @@
 require("dotenv").config();
+const dns = require("dns").promises;
 const nodemailer = require("nodemailer");
 const express = require("express");
 const cors = require("cors");
@@ -44,13 +45,200 @@ function isNfcSessionValid() {
   if (activeNfcSession.unlocked && Date.now() < activeNfcSession.expiresAt) {
     return true;
   }
-  activeNfcSession = { unlocked: false, uid: null, expiresAt: 0, waitingRfidReturn: false };
+  activeNfcSession = {
+    unlocked: false,
+    uid: null,
+    expiresAt: 0,
+    waitingRfidReturn: false,
+  };
   return false;
 }
 
 const activeTxEmails = new Set();
 const lockedSlots = new Set();
 const otpRequestCooldown = new Map();
+const verifiedEmailsCache = new Set();
+const pendingEmailVerifications = new Map(); 
+const remindedTxCache = new Set();
+
+const DISPOSABLE_DOMAINS = new Set([
+  "mailinator.com",
+  "tempmail.com",
+  "10minutemail.com",
+  "guerrillamail.com",
+  "yopmail.com",
+  "trashmail.com",
+  "throwawaymail.com",
+  "getnada.com",
+  "fakeinbox.com",
+  "dispostable.com",
+]);
+
+async function validateRealEmailDomain(email) {
+  const clean = String(email || "").trim().toLowerCase();
+  const basicRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  if (!basicRegex.test(clean)) {
+    return { valid: false, reason: "Format penulisan email tidak valid." };
+  }
+
+  const domain = clean.split("@")[1];
+  if (DISPOSABLE_DOMAINS.has(domain)) {
+    return {
+      valid: false,
+      reason: "Email sementara (disposable) tidak diizinkan. Gunakan email pribadi aktif.",
+    };
+  }
+
+  try {
+    const mxRecords = await dns.resolveMx(domain);
+    if (!mxRecords || mxRecords.length === 0) {
+      return {
+        valid: false,
+        reason: `Domain '@${domain}' tidak memiliki server penerima email yang aktif.`,
+      };
+    }
+    return { valid: true };
+  } catch (err) {
+    return {
+      valid: false,
+      reason: `Domain '@${domain}' tidak ditemukan. Periksa kembali kemungkinan salah ketik.`,
+    };
+  }
+}
+
+async function isEmailVerifiedInSystem(cleanEmail) {
+  if (verifiedEmailsCache.has(cleanEmail)) return true;
+  try {
+    const { data } = await supabase
+      .from("users")
+      .select("id, email_verified")
+      .ilike("email", cleanEmail)
+      .eq("email_verified", true)
+      .limit(1);
+
+    if (data && data.length > 0) {
+      verifiedEmailsCache.add(cleanEmail);
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+function calculateSewaPenalty(tx, now = new Date()) {
+  const tenggat = new Date(tx.waktu_tenggat);
+  const depositAwal = Number(tx.deposit_jaminan || 20000);
+  if (now <= tenggat) {
+    return {
+      isLate: false,
+      hariTerlambat: 0,
+      denda: 0,
+      depositKembali: depositAwal,
+      isForfeited: false,
+    };
+  }
+
+  const diffMs = now.getTime() - tenggat.getTime();
+  const hariTerlambat = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+  const isForfeited = hariTerlambat > 10;
+  const denda = Math.min(depositAwal, hariTerlambat * 2000);
+  const depositKembali = Math.max(0, depositAwal - denda);
+
+  return {
+    isLate: true,
+    hariTerlambat,
+    denda,
+    depositKembali,
+    isForfeited,
+  };
+}
+
+function calculateTitipPenalty(tx, now = new Date()) {
+  const tenggat = new Date(tx.waktu_tenggat);
+  const depositAwal = Number(tx.deposit_jaminan || 3000);
+  if (now <= tenggat) {
+    return {
+      isLate: false,
+      hariTerlambat: 0,
+      denda: 0,
+      depositKembali: depositAwal,
+      isConfiscated: false,
+      biayaTebusTotal: 0,
+    };
+  }
+
+  const diffMs = now.getTime() - tenggat.getTime();
+  const hariTerlambat = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+  const isConfiscated = hariTerlambat >= 4 || tx.status_transaksi === "CONFISCATED";
+  const denda = Math.min(3000, hariTerlambat * 1000);
+  const depositKembali = Math.max(0, depositAwal - denda);
+  const biayaTebusTotal = isConfiscated ? 3000 + 10000 : 0; // Denda 3 hari (3.000) + Tebusan (10.000)
+
+  return {
+    isLate: true,
+    hariTerlambat,
+    denda,
+    depositKembali,
+    isConfiscated,
+    biayaTebusTotal,
+  };
+}
+
+async function forfeitSewaTransaction(tx, reasonNote = "Melewati batas denda 10 hari") {
+  const nowIso = new Date().toISOString();
+  await supabase
+    .from("transactions")
+    .update({
+      status_transaksi: "FORFEITED",
+      denda_amount: Number(tx.deposit_jaminan || 20000),
+      refund_amount: 0,
+      waktu_selesai: nowIso,
+    })
+    .eq("id", tx.id);
+
+  // Nonaktifkan stiker RFID payung tersebut agar tidak bisa dipakai kembali
+  if (tx.umbrella_id) {
+    await supabase
+      .from("umbrellas")
+      .update({ status: "FORFEITED", slot_name: null })
+      .eq("id", tx.umbrella_id);
+  } else if (tx.locker_id) {
+    const { data: locker } = await supabase
+      .from("lockers")
+      .select("slot_name")
+      .eq("id", tx.locker_id)
+      .limit(1);
+    if (locker && locker.length > 0) {
+      await supabase
+        .from("umbrellas")
+        .update({ status: "FORFEITED", slot_name: null })
+        .eq("slot_name", locker[0].slot_name)
+        .eq("status", "RENTED");
+    }
+  }
+
+  if (tx.user_id) {
+    await supabase.from("otp_codes").delete().eq("user_id", tx.user_id);
+  }
+  console.log(`⚠️ Transaksi SEWA #${tx.id} diubah ke FORFEITED (${reasonNote}).`);
+}
+
+async function confiscateTitipTransaction(tx) {
+  const nowIso = new Date().toISOString();
+  await supabase
+    .from("transactions")
+    .update({
+      status_transaksi: "CONFISCATED",
+      denda_amount: 3000,
+      refund_amount: 0,
+      waktu_selesai: nowIso,
+    })
+    .eq("id", tx.id);
+
+  if (tx.user_id) {
+    await supabase.from("otp_codes").delete().eq("user_id", tx.user_id);
+  }
+  console.log(`⚠️ Transaksi TITIP #${tx.id} diubah ke CONFISCATED (Diamankan Admin).`);
+}
 
 async function calculateLiveAvailability() {
   const irSewa = (irState.ir1 === 1 ? 1 : 0) + (irState.ir2 === 1 ? 1 : 0);
@@ -97,11 +285,14 @@ mqttClient.on("message", async (topic, message) => {
     irConnected = true;
 
     const live = await calculateLiveAvailability();
-    broadcastSSE({
-      type: "IR_UPDATE",
-      ...live,
-    });
+    broadcastSSE({ type: "IR_UPDATE", ...live });
   } else if (msg === "SYSTEM_ACTIVATED") {
+    activeNfcSession = {
+      unlocked: true,
+      uid: "PUSH_BUTTON_NFC",
+      expiresAt: Date.now() + 3 * 60 * 1000,
+      waitingRfidReturn: false,
+    };
     broadcastSSE({
       type: "SYSTEM_ACTIVATED",
       message: "🔘 Tombol ditekan! Silakan tempelkan HP NFC ke reader RC522.",
@@ -119,18 +310,51 @@ mqttClient.on("message", async (topic, message) => {
       uid,
       message: "📱 NFC HP Terdeteksi! Silakan isi keperluan Anda.",
     });
-  } else if (msg.startsWith("RFID_VALID:")) {
-    const uid = msg.split(":")[1];
+  } else if (msg.startsWith("RFID_CHECK:")) {
+    const uid = msg.replace("RFID_CHECK:", "").trim().toUpperCase();
     try {
-      const { data: activeSewa } = await supabase
+      // Cek status stiker RFID pada tabel umbrellas
+      const { data: umbrellaList } = await supabase
+        .from("umbrellas")
+        .select("*")
+        .eq("rfid_uid", uid)
+        .limit(1);
+
+      const umbrella = umbrellaList && umbrellaList[0];
+      if (!umbrella || umbrella.status === "FORFEITED") {
+        mqttClient.publish(topicCmd, "RFID_DENIED:STIKER_HANGUS");
+        broadcastSSE({
+          type: "RFID_FAILED",
+          message:
+            "❌ Stiker RFID sudah tidak berlaku! Payung telah melewati batas denda 10 hari dan resmi menjadi hak milik pengguna.",
+        });
+        return;
+      }
+
+      // Cari transaksi SEWA yang masih ACTIVE untuk payung tersebut
+      let { data: activeSewa } = await supabase
         .from("transactions")
         .select("*")
         .eq("type", "SEWA")
         .eq("status_transaksi", "ACTIVE")
+        .eq("umbrella_id", umbrella.id)
         .order("id", { ascending: false })
         .limit(1);
 
+      // Fallback untuk transaksi lama sebelum umbrella_id terisi
       if (!activeSewa || activeSewa.length === 0) {
+        const fallbackRes = await supabase
+          .from("transactions")
+          .select("*")
+          .eq("type", "SEWA")
+          .eq("status_transaksi", "ACTIVE")
+          .order("id", { ascending: false })
+          .limit(1);
+        activeSewa = fallbackRes.data;
+      }
+
+      if (!activeSewa || activeSewa.length === 0) {
+        mqttClient.publish(topicCmd, "RFID_DENIED:NO_ACTIVE_TX");
         broadcastSSE({
           type: "RFID_FAILED",
           message: "⚠️ Stiker terbaca, tetapi tidak ditemukan transaksi SEWA yang aktif.",
@@ -139,29 +363,102 @@ mqttClient.on("message", async (topic, message) => {
       }
 
       const tx = activeSewa[0];
+      const penaltyInfo = calculateSewaPenalty(tx);
+
+      // Jika terlambat > 10 hari, hanguskan stiker & tolak pengembalian
+      if (penaltyInfo.isForfeited) {
+        await forfeitSewaTransaction(tx, `Terlambat ${penaltyInfo.hariTerlambat} hari saat scan RFID`);
+        mqttClient.publish(topicCmd, "RFID_DENIED:STIKER_HANGUS");
+        broadcastSSE({
+          type: "RFID_FAILED",
+          message: `❌ Pengembalian ditolak! Keterlambatan (${penaltyInfo.hariTerlambat} hari) melebihi batas 10 hari. Deposit Rp 20.000 habis dan payung telah menjadi hak milik Anda.`,
+        });
+        return;
+      }
+
+      // Cari slot SEWA yang fisik lokernya kosong (IR == 0 -> sensor HIGH di ESP32)
+      let targetSlotName = null;
+      if (irState.ir1 === 0) targetSlotName = "SEWA_1";
+      else if (irState.ir2 === 0) targetSlotName = "SEWA_2";
+
+      if (!targetSlotName) {
+        mqttClient.publish(topicCmd, "RFID_DENIED:SLOT_PENUH");
+        broadcastSSE({
+          type: "RFID_FAILED",
+          message: "❌ Semua loker pengembalian sedang penuh. Silakan hubungi Customer Service/Admin.",
+        });
+        return;
+      }
+
+      const { data: targetLocker } = await supabase
+        .from("lockers")
+        .select("*")
+        .eq("slot_name", targetSlotName)
+        .limit(1);
+      const targetLockerId = targetLocker && targetLocker[0] ? targetLocker[0].id : tx.locker_id;
+
+      const nowIso = new Date().toISOString();
       await supabase
         .from("transactions")
         .update({
           status_transaksi: "COMPLETED",
-          waktu_kembali: new Date().toISOString(),
+          waktu_kembali: nowIso,
+          waktu_selesai: nowIso,
+          denda_amount: penaltyInfo.denda,
+          refund_amount: penaltyInfo.depositKembali,
         })
         .eq("id", tx.id);
+
+      await supabase
+        .from("umbrellas")
+        .update({ status: "IN_LOCKER", slot_name: targetSlotName })
+        .eq("id", umbrella.id);
+
       await supabase
         .from("lockers")
         .update({ is_occupied: true, last_status_change: new Date() })
-        .eq("id", tx.locker_id);
+        .eq("id", targetLockerId);
+
       await supabase.from("otp_codes").delete().eq("user_id", tx.user_id);
 
+      // Catat log pengembalian deposit jika masih ada sisa deposit
+      if (penaltyInfo.depositKembali > 0) {
+        const { data: uData } = await supabase
+          .from("users")
+          .select("bank_wallet, nomor_rekening")
+          .eq("id", tx.user_id)
+          .limit(1);
+        if (uData && uData[0]) {
+          await supabase.from("refund_logs").insert([
+            {
+              transaction_id: tx.id,
+              bank_wallet: uData[0].bank_wallet,
+              nomor_rekening: uData[0].nomor_rekening,
+              jumlah_refund: penaltyInfo.depositKembali,
+              status_transfer: "SUCCESS",
+            },
+          ]);
+        }
+      }
+
       activeNfcSession.waitingRfidReturn = false;
+      mqttClient.publish(topicCmd, `RFID_APPROVED:${targetSlotName}:${uid}`);
+
       const live = await calculateLiveAvailability();
       broadcastSSE({ type: "IR_UPDATE", ...live });
+
+      const infoDenda = penaltyInfo.isLate
+        ? ` Terlambat ${penaltyInfo.hariTerlambat} hari (Denda Rp ${penaltyInfo.denda.toLocaleString("id-ID")}). Sisa deposit Rp ${penaltyInfo.depositKembali.toLocaleString("id-ID")} dikembalikan.`
+        : ` Tepat waktu! Deposit Rp ${penaltyInfo.depositKembali.toLocaleString("id-ID")} dikembalikan penuh.`;
+
       broadcastSSE({
         type: "RFID_SUCCESS",
         uid,
-        message: "🎉 Stiker Valid! Loker terbuka, silakan masukkan payung lalu tutup pintu.",
+        message: `🎉 Stiker Valid! Loker ${targetSlotName} terbuka, silakan masukkan payung lalu tutup pintu.${infoDenda}`,
       });
     } catch (err) {
-      console.error("Gagal update transaksi saat RFID_VALID:", err.message);
+      console.error("Gagal memproses RFID_CHECK:", err.message);
+      mqttClient.publish(topicCmd, "RFID_DENIED:SERVER_ERROR");
     }
   } else if (msg === "RFID_REJECTED_FLOW") {
     broadcastSSE({
@@ -172,11 +469,6 @@ mqttClient.on("message", async (topic, message) => {
     broadcastSSE({
       type: "RFID_FAILED",
       message: "❌ Tekan tombol push button terlebih dahulu sebelum tap HP.",
-    });
-  } else if (msg === "RFID_RETURN_FULL") {
-    broadcastSSE({
-      type: "RFID_FAILED",
-      message: "❌ Semua loker pengembalian sedang penuh. Silakan hubungi Customer Service/Admin.",
     });
   } else if (msg === "DOOR_TAMPER") {
     broadcastSSE({
@@ -204,6 +496,113 @@ mqttClient.on("message", async (topic, message) => {
   }
 });
 
+app.post("/api/verify-email/check", async (req, res) => {
+  const cleanEmail = String(req.body.email || "").trim().toLowerCase();
+  if (!cleanEmail) {
+    return res.status(400).json({ success: false, message: "Email wajib diisi." });
+  }
+  const verified = await isEmailVerifiedInSystem(cleanEmail);
+  return res.json({ success: true, verified });
+});
+
+app.post("/api/verify-email/request", async (req, res) => {
+  if (!isNfcSessionValid()) {
+    return res.status(403).json({
+      success: false,
+      message: "Sesi NFC belum aktif. Tekan Push Button & tap HP NFC terlebih dahulu.",
+    });
+  }
+
+  const cleanEmail = String(req.body.email || "").trim().toLowerCase();
+  const domainCheck = await validateRealEmailDomain(cleanEmail);
+  if (!domainCheck.valid) {
+    return res.status(400).json({ success: false, message: domainCheck.reason });
+  }
+
+  if (await isEmailVerifiedInSystem(cleanEmail)) {
+    return res.json({
+      success: true,
+      alreadyVerified: true,
+      message: "Email Anda sudah terverifikasi aktif.",
+    });
+  }
+
+  const cooldownKey = `VERIFY_EMAIL:${cleanEmail}`;
+  const now = Date.now();
+  const nextAllowedAt = otpRequestCooldown.get(cooldownKey) || 0;
+  if (now < nextAllowedAt) {
+    const sisaDetik = Math.ceil((nextAllowedAt - now) / 1000);
+    return res.status(429).json({
+      success: false,
+      message: `Mohon tunggu ${sisaDetik} detik sebelum meminta kode verifikasi baru.`,
+    });
+  }
+
+  const otp = Math.floor(1000 + Math.random() * 9000).toString();
+  const expiresAt = Date.now() + 5 * 60 * 1000;
+  pendingEmailVerifications.set(cleanEmail, { otp, expiresAt });
+
+  try {
+    await supabase.from("otp_codes").insert([
+      {
+        email: cleanEmail,
+        otp_code: otp,
+        expires_at: new Date(expiresAt).toISOString(),
+      },
+    ]);
+
+    await mailTransporter.sendMail({
+      from: `"PayungTeduh Smart Locker" <${process.env.SMTP_USER}>`,
+      to: cleanEmail,
+      subject: `[PayungTeduh] Kode Verifikasi Email Pendaftaran: ${otp}`,
+      html: `
+        <div style="font-family: Arial, sans-serif; max-width: 480px; margin: auto; padding: 20px; border: 1px solid #cbd5e1; border-radius: 12px;">
+          <h2 style="color: #075985; margin-bottom: 8px;">☂️ Verifikasi Email PayungTeduh</h2>
+          <p style="color: #334155; font-size: 14px;">Gunakan kode OTP berikut untuk memastikan email Anda aktif menerima pengingat batas waktu dan kode pengambilan loker:</p>
+          <div style="background: #f1f5f9; padding: 16px; text-align: center; border-radius: 8px; margin: 16px 0;">
+            <span style="font-size: 32px; font-weight: bold; letter-spacing: 8px; color: #0f172a;">${otp}</span>
+          </div>
+          <p style="color: #64748b; font-size: 12px;">Berlaku selama 5 menit.</p>
+        </div>
+      `,
+    });
+
+    otpRequestCooldown.set(cooldownKey, Date.now() + 30 * 1000);
+    return res.json({
+      success: true,
+      message: `Kode verifikasi 4 digit telah dikirim ke ${cleanEmail}. Cek kotak masuk/spam Anda!`,
+    });
+  } catch (err) {
+    console.error("Gagal kirim email verifikasi:", err.message);
+    return res.status(500).json({
+      success: false,
+      message: "Gagal mengirim email verifikasi. Pastikan alamat email aktif dan benar.",
+    });
+  }
+});
+
+app.post("/api/verify-email/confirm", async (req, res) => {
+  const cleanEmail = String(req.body.email || "").trim().toLowerCase();
+  const otp = String(req.body.otp || "").trim();
+
+  const record = pendingEmailVerifications.get(cleanEmail);
+  if (!record || Date.now() > record.expiresAt || record.otp !== otp) {
+    return res.status(400).json({
+      success: false,
+      message: "Kode verifikasi email salah atau sudah kadaluwarsa.",
+    });
+  }
+
+  pendingEmailVerifications.delete(cleanEmail);
+  verifiedEmailsCache.add(cleanEmail);
+  await supabase.from("otp_codes").delete().eq("email", cleanEmail);
+
+  return res.json({
+    success: true,
+    message: "Email berhasil terverifikasi nyata! Silakan lanjutkan pembayaran.",
+  });
+});
+
 app.get("/api/session-status", (req, res) => {
   const isValid =
     activeNfcSession.unlocked && Date.now() < activeNfcSession.expiresAt;
@@ -213,10 +612,7 @@ app.get("/api/session-status", (req, res) => {
 
 app.get("/api/availability", async (req, res) => {
   const live = await calculateLiveAvailability();
-  res.json({
-    success: true,
-    ...live,
-  });
+  res.json({ success: true, ...live });
 });
 
 app.post("/api/session-lock", (req, res) => {
@@ -278,13 +674,26 @@ app.post("/api/transaction", async (req, res) => {
       message: "Sesi NFC belum aktif atau sudah selesai. Tekan Push Button & tap HP NFC terlebih dahulu.",
     });
   }
-  
+
   const { nama, email, bank, no_rek, type } = req.body;
   if (!nama || !email || !bank || !no_rek || !type) {
     return res.status(400).json({ success: false, message: "Data transaksi belum lengkap!" });
   }
 
   const cleanEmail = email.trim().toLowerCase();
+  const domainCheck = await validateRealEmailDomain(cleanEmail);
+  if (!domainCheck.valid) {
+    return res.status(400).json({ success: false, message: domainCheck.reason });
+  }
+
+  const emailVerified = await isEmailVerifiedInSystem(cleanEmail);
+  if (!emailVerified) {
+    return res.status(400).json({
+      success: false,
+      message: "Email belum diverifikasi! Klik tombol 'Verifikasi Email' dan masukkan kode OTP yang masuk ke email Anda.",
+    });
+  }
+
   if (activeTxEmails.has(cleanEmail)) {
     return res.status(429).json({
       success: false,
@@ -294,7 +703,7 @@ app.post("/api/transaction", async (req, res) => {
 
   activeTxEmails.add(cleanEmail);
   let reservedSlotName = null;
-  
+
   try {
     const isSewa = type === "SEWA";
     const [{ data: lockers }, { data: activeTxs }] = await Promise.all([
@@ -320,8 +729,8 @@ app.post("/api/transaction", async (req, res) => {
           { slotName: "TITIP_1", irReady: irState.ir4 === 0 },
           { slotName: "TITIP_2", irReady: irState.ir5 === 0 },
         ];
-    
-        let selectedLocker = null;
+
+    let selectedLocker = null;
     for (const c of candidates) {
       const locker = lockerByName[c.slotName];
       if (
@@ -361,6 +770,7 @@ app.post("/api/transaction", async (req, res) => {
           nama_lengkap: nama,
           bank_wallet: bank,
           nomor_rekening: no_rek,
+          email_verified: true,
         })
         .eq("id", userId);
     } else {
@@ -372,6 +782,7 @@ app.post("/api/transaction", async (req, res) => {
             email: cleanEmail,
             bank_wallet: bank,
             nomor_rekening: no_rek,
+            email_verified: true,
           },
         ])
         .select();
@@ -381,7 +792,27 @@ app.post("/api/transaction", async (req, res) => {
       userId = newUser[0].id;
     }
 
-    const jamTenggat = isSewa ? 48 : 72;
+    // Kaitkan umbrella_id jika transaksi SEWA
+    let umbrellaId = null;
+    if (isSewa) {
+      const { data: umbList } = await supabase
+        .from("umbrellas")
+        .select("id")
+        .eq("slot_name", selectedLocker.slot_name)
+        .eq("status", "IN_LOCKER")
+        .limit(1);
+
+      if (umbList && umbList[0]) {
+        umbrellaId = umbList[0].id;
+        await supabase
+          .from("umbrellas")
+          .update({ status: "RENTED" })
+          .eq("id", umbrellaId);
+      }
+    }
+
+    // SEWA = 48 jam (2 hari), TITIP = 24 jam (1 hari)
+    const jamTenggat = isSewa ? 48 : 24;
     const waktuTenggat = new Date(Date.now() + jamTenggat * 60 * 60 * 1000);
     const biaya = isSewa ? 5000 : 3000;
     const deposit = isSewa ? 20000 : 3000;
@@ -390,6 +821,7 @@ app.post("/api/transaction", async (req, res) => {
     const { error: tErr } = await supabase.from("transactions").insert([
       {
         user_id: userId,
+        umbrella_id: umbrellaId,
         locker_id: selectedLocker.id,
         type: type,
         biaya_layanan: biaya,
@@ -410,9 +842,6 @@ app.post("/api/transaction", async (req, res) => {
 
     const commandPayload = `UNLOCK:${selectedLocker.slot_name}:${type}`;
     mqttClient.publish(topicCmd, commandPayload);
-    console.log(
-      `📡 Open Door Sent: ${commandPayload} | Total Potong: Rp ${totalBayar} (${bank})`,
-    );
 
     const live = await calculateLiveAvailability();
     broadcastSSE({ type: "IR_UPDATE", ...live });
@@ -453,21 +882,8 @@ app.post("/api/request-otp", async (req, res) => {
 
   const { email, type } = req.body;
   if (!email)
-    return res
-      .status(400)
-      .json({ success: false, message: "Email wajib diisi!" });
+    return res.status(400).json({ success: false, message: "Email wajib diisi!" });
   const cleanEmail = email.trim().toLowerCase();
-  const cooldownKey = `${cleanEmail}:${type}`;
-  const now = Date.now();
-  const nextAllowedAt = otpRequestCooldown.get(cooldownKey) || 0;
-
-  if (now < nextAllowedAt) {
-    const sisaDetik = Math.ceil((nextAllowedAt - now) / 1000);
-    return res.status(429).json({
-      success: false,
-      message: `Mohon tunggu ${sisaDetik} detik sebelum meminta kode OTP baru.`,
-    });
-  }
 
   try {
     const { data: users } = await supabase
@@ -476,9 +892,7 @@ app.post("/api/request-otp", async (req, res) => {
       .ilike("email", cleanEmail)
       .order("id", { ascending: false });
     if (!users || users.length === 0)
-      return res
-        .status(404)
-        .json({ success: false, message: "Email tidak ditemukan!" });
+      return res.status(404).json({ success: false, message: "Email tidak ditemukan!" });
 
     const userIds = users.map((u) => u.id);
     const { data: trans } = await supabase
@@ -486,20 +900,67 @@ app.post("/api/request-otp", async (req, res) => {
       .select("*")
       .in("user_id", userIds)
       .eq("type", type)
-      .eq("status_transaksi", "ACTIVE")
+      .in("status_transaksi", ["ACTIVE", "CONFISCATED", "FORFEITED"])
       .order("id", { ascending: false })
       .limit(1);
 
     if (!trans || trans.length === 0) {
-      return res
-        .status(400)
-        .json({
-          success: false,
-          message: `Tidak ada transaksi ${type} yang aktif untuk email ini.`,
-        });
+      return res.status(400).json({
+        success: false,
+        message: `Tidak ada transaksi ${type} yang aktif untuk email ini.`,
+      });
     }
 
-    const activeUserId = trans[0].user_id;
+    const activeTx = trans[0];
+
+    // Cek aturan batas denda sebelum mengirim OTP
+    if (type === "SEWA") {
+      const p = calculateSewaPenalty(activeTx);
+      if (activeTx.status_transaksi === "FORFEITED" || p.isForfeited) {
+        if (activeTx.status_transaksi === "ACTIVE") {
+          await forfeitSewaTransaction(activeTx, "Melewati 10 hari denda saat request OTP");
+        }
+        return res.status(403).json({
+          success: false,
+          forfeited: true,
+          message:
+            "⛔ Masa sewa (48 jam) dan batas denda 10 hari telah terlewati. Deposit Rp 20.000 telah habis dan payung resmi menjadi hak milik Anda.",
+        });
+      }
+    } else if (type === "TITIP") {
+      const p = calculateTitipPenalty(activeTx);
+      if (activeTx.status_transaksi === "CONFISCATED" || p.isConfiscated) {
+        if (activeTx.status_transaksi === "ACTIVE") {
+          await confiscateTitipTransaction(activeTx);
+        }
+        return res.status(403).json({
+          success: false,
+          confiscated: true,
+          message:
+            "⛔ Batas penitipan (24 jam) dan masa denda 3 hari telah berakhir. Payung pribadi Anda telah diamankan oleh Admin. Silakan hubungi WhatsApp Admin untuk melunasi denda Rp 3.000 + tebusan Rp 10.000 (Total Rp 13.000).",
+        });
+      }
+    }
+
+    if (activeTx.status_transaksi !== "ACTIVE") {
+      return res.status(400).json({
+        success: false,
+        message: `Transaksi ${type} Anda sudah berstatus ${activeTx.status_transaksi}.`,
+      });
+    }
+
+    const cooldownKey = `${cleanEmail}:${type}`;
+    const now = Date.now();
+    const nextAllowedAt = otpRequestCooldown.get(cooldownKey) || 0;
+    if (now < nextAllowedAt) {
+      const sisaDetik = Math.ceil((nextAllowedAt - now) / 1000);
+      return res.status(429).json({
+        success: false,
+        message: `Mohon tunggu ${sisaDetik} detik sebelum meminta kode OTP baru.`,
+      });
+    }
+
+    const activeUserId = activeTx.user_id;
     await supabase.from("otp_codes").delete().in("user_id", userIds);
 
     const otp = generateOTP();
@@ -515,19 +976,9 @@ app.post("/api/request-otp", async (req, res) => {
     ]);
 
     if (otpErr) {
-      console.error("Gagal simpan OTP:", otpErr.message);
-      return res
-        .status(400)
-        .json({
-          success: false,
-          message: "Gagal membuat OTP: " + otpErr.message,
-        });
-    }
-
-    if (!process.env.SMTP_USER || !process.env.SMTP_PASS) {
-      return res.status(500).json({
+      return res.status(400).json({
         success: false,
-        message: "Konfigurasi SMTP email di server (.env) belum diisi.",
+        message: "Gagal membuat OTP: " + otpErr.message,
       });
     }
 
@@ -545,7 +996,7 @@ app.post("/api/request-otp", async (req, res) => {
           <div style="background: #f1f5f9; padding: 16px; text-align: center; border-radius: 8px; margin: 16px 0;">
             <span style="font-size: 32px; font-weight: bold; letter-spacing: 8px; color: #0f172a;">${otp}</span>
           </div>
-          <p style="color: #64748b; font-size: 12px;">Kode ini berlaku selama <b>5 menit</b> dan hanya dapat digunakan satu kali. Jangan bagikan kode ini kepada siapa pun.</p>
+          <p style="color: #64748b; font-size: 12px;">Kode ini berlaku selama <b>5 menit</b> dan hanya dapat digunakan satu kali.</p>
         </div>
       `,
     });
@@ -557,9 +1008,7 @@ app.post("/api/request-otp", async (req, res) => {
     });
   } catch (err) {
     console.error(err);
-    res
-      .status(500)
-      .json({ success: false, message: "Gagal meminta kode OTP." });
+    res.status(500).json({ success: false, message: "Gagal meminta kode OTP." });
   }
 });
 
@@ -570,23 +1019,19 @@ app.post("/api/verify-otp", async (req, res) => {
       message: "Sesi NFC belum aktif atau sudah selesai. Tekan Push Button & tap HP NFC terlebih dahulu.",
     });
   }
-  
+
   const { email, otp, type } = req.body;
   if (!email || !otp)
-    return res
-      .status(400)
-      .json({ success: false, message: "Email dan OTP wajib diisi!" });
+    return res.status(400).json({ success: false, message: "Email dan OTP wajib diisi!" });
   const cleanEmail = email.trim().toLowerCase();
 
   try {
     const { data: users } = await supabase
       .from("users")
-      .select("id")
+      .select("*")
       .ilike("email", cleanEmail);
     if (!users || users.length === 0)
-      return res
-        .status(404)
-        .json({ success: false, message: "Email tidak ditemukan!" });
+      return res.status(404).json({ success: false, message: "Email tidak ditemukan!" });
     const userIds = users.map((u) => u.id);
 
     const { data: validOtp } = await supabase
@@ -599,12 +1044,10 @@ app.post("/api/verify-otp", async (req, res) => {
       .limit(1);
 
     if (!validOtp || validOtp.length === 0) {
-      return res
-        .status(400)
-        .json({
-          success: false,
-          message: "Kode OTP Salah, Sudah Dipakai, atau Kadaluwarsa!",
-        });
+      return res.status(400).json({
+        success: false,
+        message: "Kode OTP Salah, Sudah Dipakai, atau Kadaluwarsa!",
+      });
     }
 
     const { data: trans } = await supabase
@@ -612,97 +1055,273 @@ app.post("/api/verify-otp", async (req, res) => {
       .select("*")
       .in("user_id", userIds)
       .eq("type", type)
-      .eq("status_transaksi", "ACTIVE")
+      .in("status_transaksi", ["ACTIVE", "CONFISCATED", "FORFEITED"])
       .order("id", { ascending: false })
       .limit(1);
 
     if (!trans || trans.length === 0) {
       await supabase.from("otp_codes").delete().in("user_id", userIds);
-      return res
-        .status(400)
-        .json({
-          success: false,
-          message: `Tidak ada transaksi ${type} aktif.`,
-        });
+      return res.status(400).json({
+        success: false,
+        message: `Tidak ada transaksi ${type} aktif.`,
+      });
     }
 
     const activeTrans = trans[0];
-    const { data: lockerData } = await supabase
-      .from("lockers")
-      .select("*")
-      .eq("id", activeTrans.locker_id)
-      .limit(1);
-    const slotName =
-      lockerData && lockerData.length > 0 ? lockerData[0].slot_name : "SEWA_1";
-
     const isSewa = type === "SEWA";
-    let refundMessage = "";
-    let depositKembali = activeTrans.deposit_jaminan;
 
     if (isSewa) {
-      const waktuTenggat = new Date(activeTrans.waktu_tenggat);
-      const sekarang = new Date();
-      if (sekarang > waktuTenggat) {
-        const selisihJam = Math.ceil(
-          (sekarang - waktuTenggat) / (1000 * 60 * 60),
-        );
-        const denda =
-          selisihJam <= 24
-            ? 5000
-            : selisihJam <= 48
-              ? 10000
-              : activeTrans.deposit_jaminan;
-        depositKembali = Math.max(0, activeTrans.deposit_jaminan - denda);
-        refundMessage =
-          depositKembali > 0
-            ? `⚠️ Terlambat ${selisihJam} jam! Denda Rp ${denda.toLocaleString("id-ID")}.`
-            : `❌ Deposit Hangus!`;
-      } else {
-        refundMessage = `🎉 Pengembalian Tepat Waktu! Deposit Rp ${depositKembali.toLocaleString("id-ID")} dikembalikan.`;
+      const penaltyInfo = calculateSewaPenalty(activeTrans);
+      if (activeTrans.status_transaksi === "FORFEITED" || penaltyInfo.isForfeited) {
+        if (activeTrans.status_transaksi === "ACTIVE") {
+          await forfeitSewaTransaction(activeTrans, "Melewati 10 hari denda saat verify OTP");
+        }
+        return res.status(403).json({
+          success: false,
+          forfeited: true,
+          message:
+            "⛔ Masa sewa (48 jam) dan batas denda 10 hari telah habis. Deposit Rp 20.000 telah hangus dan payung resmi menjadi hak milik Anda.",
+        });
       }
+
+      // Cari slot SEWA yang fisik lokernya kosong saat pengembalian
+      let slotName = null;
+      if (irState.ir1 === 0) slotName = "SEWA_1";
+      else if (irState.ir2 === 0) slotName = "SEWA_2";
+
+      if (!slotName) {
+        return res.status(400).json({
+          success: false,
+          message: "Semua loker sewa sedang penuh! Hubungi Admin untuk bantuan.",
+        });
+      }
+
+      const { data: targetLocker } = await supabase
+        .from("lockers")
+        .select("*")
+        .eq("slot_name", slotName)
+        .limit(1);
+      const targetLockerId = targetLocker && targetLocker[0] ? targetLocker[0].id : activeTrans.locker_id;
+
+      const nowIso = new Date().toISOString();
+      await supabase
+        .from("transactions")
+        .update({
+          status_transaksi: "COMPLETED",
+          waktu_kembali: nowIso,
+          waktu_selesai: nowIso,
+          denda_amount: penaltyInfo.denda,
+          refund_amount: penaltyInfo.depositKembali,
+        })
+        .eq("id", activeTrans.id);
+
+      if (activeTrans.umbrella_id) {
+        await supabase
+          .from("umbrellas")
+          .update({ status: "IN_LOCKER", slot_name: slotName })
+          .eq("id", activeTrans.umbrella_id);
+      }
+
+      await supabase
+        .from("lockers")
+        .update({ is_occupied: true, last_status_change: new Date() })
+        .eq("id", targetLockerId);
+      await supabase.from("otp_codes").delete().in("user_id", userIds);
+
+      if (penaltyInfo.depositKembali > 0) {
+        const u = users[0];
+        await supabase.from("refund_logs").insert([
+          {
+            transaction_id: activeTrans.id,
+            bank_wallet: u.bank_wallet,
+            nomor_rekening: u.nomor_rekening,
+            jumlah_refund: penaltyInfo.depositKembali,
+            status_transfer: "SUCCESS",
+          },
+        ]);
+      }
+
+      const refundMessage = penaltyInfo.isLate
+        ? `⚠️ Terlambat ${penaltyInfo.hariTerlambat} hari! Denda Rp ${penaltyInfo.denda.toLocaleString("id-ID")} dipotong dari deposit. Sisa deposit Rp ${penaltyInfo.depositKembali.toLocaleString("id-ID")} dikembalikan.`
+        : `🎉 Pengembalian Tepat Waktu! Deposit Rp ${penaltyInfo.depositKembali.toLocaleString("id-ID")} dikembalikan 100%.`;
+
+      mqttClient.publish(topicCmd, `UNLOCK:${slotName}:RETURN`);
+      const live = await calculateLiveAvailability();
+      broadcastSSE({ type: "IR_UPDATE", ...live });
+
+      return res.json({
+        success: true,
+        message: `Verifikasi Berhasil! Membuka Pintu ${slotName}`,
+        info_refund: refundMessage,
+      });
     } else {
-      refundMessage = `Payung titipan berhasil diambil!`;
+      // Layanan TITIP
+      const titipPenalty = calculateTitipPenalty(activeTrans);
+      if (activeTrans.status_transaksi === "CONFISCATED" || titipPenalty.isConfiscated) {
+        if (activeTrans.status_transaksi === "ACTIVE") {
+          await confiscateTitipTransaction(activeTrans);
+        }
+        return res.status(403).json({
+          success: false,
+          confiscated: true,
+          message:
+            "⛔ Batas penitipan (24 jam) dan masa denda 3 hari telah berakhir. Payung Anda telah diamankan oleh Admin. Silakan hubungi WhatsApp Admin untuk melunasi denda Rp 3.000 + tebusan Rp 10.000 (Total Rp 13.000).",
+        });
+      }
+
+      const { data: lockerData } = await supabase
+        .from("lockers")
+        .select("*")
+        .eq("id", activeTrans.locker_id)
+        .limit(1);
+      const slotName =
+        lockerData && lockerData.length > 0 ? lockerData[0].slot_name : "TITIP_1";
+
+      const nowIso = new Date().toISOString();
+      await supabase
+        .from("transactions")
+        .update({
+          status_transaksi: "COMPLETED",
+          waktu_kembali: nowIso,
+          waktu_selesai: nowIso,
+          denda_amount: titipPenalty.denda,
+          refund_amount: titipPenalty.depositKembali,
+        })
+        .eq("id", activeTrans.id);
+
+      await supabase
+        .from("lockers")
+        .update({ is_occupied: false, last_status_change: new Date() })
+        .eq("id", activeTrans.locker_id);
+      await supabase.from("otp_codes").delete().in("user_id", userIds);
+
+      if (titipPenalty.depositKembali > 0) {
+        const u = users[0];
+        await supabase.from("refund_logs").insert([
+          {
+            transaction_id: activeTrans.id,
+            bank_wallet: u.bank_wallet,
+            nomor_rekening: u.nomor_rekening,
+            jumlah_refund: titipPenalty.depositKembali,
+            status_transfer: "SUCCESS",
+          },
+        ]);
+      }
+
+      const refundMessage = titipPenalty.isLate
+        ? `⚠️ Terlambat ${titipPenalty.hariTerlambat} hari (Denda Rp ${titipPenalty.denda.toLocaleString("id-ID")} ditarik dari deposit). Sisa deposit Rp ${titipPenalty.depositKembali.toLocaleString("id-ID")} dikembalikan.`
+        : `🎉 Pengambilan Tepat Waktu! Deposit Rp ${titipPenalty.depositKembali.toLocaleString("id-ID")} dikembalikan penuh.`;
+
+      mqttClient.publish(topicCmd, `UNLOCK:${slotName}:RETRIEVE`);
+      const live = await calculateLiveAvailability();
+      broadcastSSE({ type: "IR_UPDATE", ...live });
+
+      return res.json({
+        success: true,
+        message: `Verifikasi Berhasil! Membuka Pintu ${slotName}`,
+        info_refund: refundMessage,
+      });
     }
-
-    await supabase
-      .from("transactions")
-      .update({
-        status_transaksi: "COMPLETED",
-        waktu_kembali: new Date().toISOString(),
-      })
-      .eq("id", activeTrans.id);
-    await supabase
-      .from("lockers")
-      .update({ is_occupied: isSewa, last_status_change: new Date() })
-      .eq("id", activeTrans.locker_id);
-    await supabase.from("otp_codes").delete().in("user_id", userIds);
-
-    const actionMode = type === "SEWA" ? "RETURN" : "RETRIEVE";
-    const commandPayload = `UNLOCK:${slotName}:${actionMode}`;
-    mqttClient.publish(topicCmd, commandPayload);
-    console.log(
-      `🔓 OTP Valid (Hangus Terpakai)! Membuka Pintu ${commandPayload}`,
-    );
-
-    const live = await calculateLiveAvailability();
-    broadcastSSE({ type: "IR_UPDATE", ...live });
-
-    return res.json({
-      success: true,
-      message: `Verifikasi Berhasil! Membuka Pintu ${slotName}`,
-      info_refund: refundMessage,
-    });
   } catch (err) {
     console.error(err);
-    res
-      .status(500)
-      .json({ success: false, message: "Gagal memproses verifikasi." });
+    res.status(500).json({ success: false, message: "Gagal memproses verifikasi." });
   }
 });
 
+async function runLifecycleMonitor() {
+  try {
+    const { data: activeTxs } = await supabase
+      .from("transactions")
+      .select("*")
+      .eq("status_transaksi", "ACTIVE");
+
+    if (!activeTxs || activeTxs.length === 0) return;
+
+    const now = new Date();
+    for (const tx of activeTxs) {
+      const tenggat = new Date(tx.waktu_tenggat);
+      const sisaMs = tenggat.getTime() - now.getTime();
+      const sisaJam = sisaMs / (1000 * 60 * 60);
+
+      // Kirim pengingat email menjelang habis waktu (H-3 jam untuk SEWA, H-2 jam untuk TITIP)
+      const batasPengingatJam = tx.type === "SEWA" ? 3 : 2;
+      if (
+        sisaMs > 0 &&
+        sisaJam <= batasPengingatJam &&
+        !tx.reminder_sent &&
+        !remindedTxCache.has(tx.id)
+      ) {
+        remindedTxCache.add(tx.id);
+        await supabase
+          .from("transactions")
+          .update({ reminder_sent: true })
+          .eq("id", tx.id);
+
+        const { data: uList } = await supabase
+          .from("users")
+          .select("nama_lengkap, email")
+          .eq("id", tx.user_id)
+          .limit(1);
+
+        if (uList && uList[0] && uList[0].email) {
+          const user = uList[0];
+          const waktuFormat = tenggat.toLocaleString("id-ID", {
+            timeZone: "Asia/Jakarta",
+            day: "2-digit",
+            month: "short",
+            year: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          });
+
+          const detailAturan =
+            tx.type === "SEWA"
+              ? "Jika melewati batas waktu 48 jam, deposit Rp 20.000 akan dipotong <b>Rp 2.000/hari</b> hingga maksimal 10 hari (setelah 10 hari payung menjadi hak milik Anda dan stiker RFID dinonaktifkan)."
+              : "Jika melewati batas waktu 24 jam, akan dikenakan denda <b>Rp 1.000/hari</b> hingga maksimal 3 hari. Jika melewati 3 hari masa denda, payung akan diamankan Admin dengan biaya tebusan <b>Rp 13.000</b> (denda Rp 3.000 + tebusan Rp 10.000).";
+
+          mailTransporter
+            .sendMail({
+              from: `"PayungTeduh Smart Locker" <${process.env.SMTP_USER}>`,
+              to: user.email,
+              subject: `[PayungTeduh] Pengingat Batas Waktu ${tx.type} Segera Habis!`,
+              html: `
+                <div style="font-family: Arial, sans-serif; max-width: 480px; margin: auto; padding: 20px; border: 1px solid #cbd5e1; border-radius: 12px;">
+                  <h2 style="color: #075985; margin-bottom: 8px;">⏰ Pengingat Waktu ${tx.type} PayungTeduh</h2>
+                  <p style="color: #334155; font-size: 14px;">Halo <b>${user.nama_lengkap}</b>, durasi layanan <b>${tx.type}</b> Anda akan segera berakhir pada:</p>
+                  <div style="background: #fef3c7; border: 1px solid #f59e0b; padding: 12px; text-align: center; border-radius: 8px; margin: 14px 0; font-weight: bold; color: #92400e;">
+                    ${waktuFormat} WIB
+                  </div>
+                  <p style="color: #475569; font-size: 13px; line-height: 1.5;">${detailAturan}</p>
+                </div>
+              `,
+            })
+            .catch((e) => console.error("Gagal kirim email pengingat:", e.message));
+        }
+      }
+
+      // Cek otomatis jika melewati batas maksimal masa denda
+      if (tx.type === "SEWA") {
+        const p = calculateSewaPenalty(tx, now);
+        if (p.isForfeited) {
+          await forfeitSewaTransaction(tx, "Otomatis oleh scheduler (>10 hari telat)");
+        }
+      } else if (tx.type === "TITIP") {
+        const p = calculateTitipPenalty(tx, now);
+        if (p.isConfiscated) {
+          await confiscateTitipTransaction(tx);
+        }
+      }
+    }
+  } catch (err) {
+    console.error("Lifecycle monitor error:", err.message);
+  }
+}
+
+setInterval(runLifecycleMonitor, 60 * 1000);
+
 function verifyAdmin(req, res) {
   const adminPass = req.headers["x-admin-password"];
-  const validPass = process.env.ADMIN_PASSWORD || "infonekak";
+  const validPass = process.env.ADMIN_PASSWORD || "admin123";
   if (!adminPass || adminPass !== validPass) {
     res.status(401).json({ success: false, message: "Password Admin Salah!" });
     return false;
@@ -714,7 +1333,9 @@ app.get("/api/admin/dashboard", async (req, res) => {
   if (!verifyAdmin(req, res)) return;
 
   try {
-    const [lockersRes, usersRes, transRes] = await Promise.all([
+    await runLifecycleMonitor();
+
+    const [lockersRes, usersRes, transRes, umbRes] = await Promise.all([
       supabase.from("lockers").select("*").order("id", { ascending: true }),
       supabase.from("users").select("*"),
       supabase
@@ -722,11 +1343,13 @@ app.get("/api/admin/dashboard", async (req, res) => {
         .select("*")
         .order("id", { ascending: false })
         .limit(50),
+      supabase.from("umbrellas").select("*").order("created_at", { ascending: false }),
     ]);
 
     const lockers = lockersRes.data || [];
     const users = usersRes.data || [];
     const rawTransactions = transRes.data || [];
+    const umbrellas = umbRes.data || [];
 
     const userMap = {};
     users.forEach((u) => {
@@ -738,31 +1361,90 @@ app.get("/api/admin/dashboard", async (req, res) => {
       lockerMap[l.id] = l;
     });
 
-    const transactions = rawTransactions.map((t) => ({
-      ...t,
-      users: userMap[t.user_id] || {
-        nama_lengkap: "User #" + t.user_id,
-        email: "-",
-        bank_wallet: "-",
-        nomor_rekening: "-",
-      },
-      lockers: lockerMap[t.locker_id] || {
-        slot_name: "Loker #" + t.locker_id,
-        category: t.type,
-      },
-    }));
+    const transactions = rawTransactions.map((t) => {
+      const penalty =
+        t.type === "SEWA" ? calculateSewaPenalty(t) : calculateTitipPenalty(t);
+      return {
+        ...t,
+        penalty_preview: penalty,
+        users: userMap[t.user_id] || {
+          nama_lengkap: "User #" + t.user_id,
+          email: "-",
+          bank_wallet: "-",
+          nomor_rekening: "-",
+        },
+        lockers: lockerMap[t.locker_id] || {
+          slot_name: "Loker #" + t.locker_id,
+          category: t.type,
+        },
+      };
+    });
 
     return res.json({
       success: true,
       lockers,
+      umbrellas,
       irState,
       transactions,
     });
   } catch (err) {
     console.error("Admin Dashboard Error:", err);
-    res
-      .status(500)
-      .json({ success: false, message: "Gagal memuat data dashboard admin." });
+    res.status(500).json({ success: false, message: "Gagal memuat data dashboard admin." });
+  }
+});
+
+// Admin mendaftarkan ulang payung baru + stiker RFID baru pada slot SEWA kosong
+app.post("/api/admin/umbrellas/restock", async (req, res) => {
+  if (!verifyAdmin(req, res)) return;
+
+  const slotName = String(req.body.slot_name || "").trim();
+  const rfidUid = String(req.body.rfid_uid || "").trim().toUpperCase();
+
+  if (!["SEWA_1", "SEWA_2"].includes(slotName) || !rfidUid) {
+    return res.status(400).json({
+      success: false,
+      message: "Pilih slot SEWA_1/SEWA_2 dan masukkan UID Stiker RFID yang valid.",
+    });
+  }
+
+  try {
+    // Pastikan slot tersebut tidak sedang ditempati payung aktif lain
+    await supabase
+      .from("umbrellas")
+      .update({ slot_name: null })
+      .eq("slot_name", slotName)
+      .eq("status", "IN_LOCKER");
+
+    const { error } = await supabase.from("umbrellas").upsert(
+      [
+        {
+          rfid_uid: rfidUid,
+          owner_type: "SYSTEM",
+          status: "IN_LOCKER",
+          slot_name: slotName,
+        },
+      ],
+      { onConflict: "rfid_uid" },
+    );
+
+    if (error) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
+
+    await supabase
+      .from("lockers")
+      .update({ is_occupied: true, last_status_change: new Date() })
+      .eq("slot_name", slotName);
+
+    const live = await calculateLiveAvailability();
+    broadcastSSE({ type: "IR_UPDATE", ...live });
+
+    return res.json({
+      success: true,
+      message: `Payung pengganti dengan RFID [${rfidUid}] berhasil didaftarkan ke ${slotName}.`,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
   }
 });
 
@@ -770,7 +1452,15 @@ app.put("/api/admin/transactions/:id", async (req, res) => {
   if (!verifyAdmin(req, res)) return;
 
   const txId = req.params.id;
-  const { action, nama_lengkap, email, bank_wallet, nomor_rekening, waktu_tenggat, status_transaksi } = req.body;
+  const {
+    action,
+    nama_lengkap,
+    email,
+    bank_wallet,
+    nomor_rekening,
+    waktu_tenggat,
+    status_transaksi,
+  } = req.body;
 
   try {
     const { data: txList, error: fetchErr } = await supabase
@@ -779,33 +1469,33 @@ app.put("/api/admin/transactions/:id", async (req, res) => {
       .eq("id", txId)
       .limit(1);
 
-    if (fetchErr) {
-      return res.status(400).json({ success: false, message: fetchErr.message });
-    }
-    if (!txList || txList.length === 0) {
+    if (fetchErr) return res.status(400).json({ success: false, message: fetchErr.message });
+    if (!txList || txList.length === 0)
       return res.status(404).json({ success: false, message: "Transaksi tidak ditemukan." });
-    }
     const tx = txList[0];
 
-    if (action === "COMPLETE") {
+    if (action === "COMPLETE" || action === "REDEEM") {
       const isSewa = tx.type === "SEWA";
-      const { data: updatedTx, error: updErr } = await supabase
+      const nowIso = new Date().toISOString();
+      const dendaFinal = action === "REDEEM" ? 13000 : Number(tx.denda_amount || 0);
+
+      const { error: updErr } = await supabase
         .from("transactions")
         .update({
           status_transaksi: "COMPLETED",
-          waktu_kembali: new Date().toISOString(),
+          waktu_kembali: nowIso,
+          waktu_selesai: nowIso,
+          denda_amount: dendaFinal,
         })
-        .eq("id", txId)
-        .select();
+        .eq("id", txId);
 
-      if (updErr) {
-        return res.status(400).json({ success: false, message: updErr.message });
-      }
-      if (!updatedTx || updatedTx.length === 0) {
-        return res.status(403).json({
-          success: false,
-          message: "Update diblokir Supabase RLS! Jalankan DISABLE ROW LEVEL SECURITY di SQL Editor.",
-        });
+      if (updErr) return res.status(400).json({ success: false, message: updErr.message });
+
+      if (isSewa && tx.umbrella_id) {
+        await supabase
+          .from("umbrellas")
+          .update({ status: "IN_LOCKER" })
+          .eq("id", tx.umbrella_id);
       }
 
       await supabase
@@ -818,31 +1508,29 @@ app.put("/api/admin/transactions/:id", async (req, res) => {
       const live = await calculateLiveAvailability();
       broadcastSSE({ type: "IR_UPDATE", ...live });
 
-      return res.json({ success: true, message: `Transaksi #${txId} berhasil diselesaikan.` });
+      return res.json({
+        success: true,
+        message:
+          action === "REDEEM"
+            ? `Penebusan payung titipan #${txId} (Rp 13.000) berhasil diselesaikan.`
+            : `Transaksi #${txId} berhasil diselesaikan.`,
+      });
     }
 
-    if (tx.user_id && (nama_lengkap !== undefined || email !== undefined || bank_wallet !== undefined || nomor_rekening !== undefined)) {
+    if (
+      tx.user_id &&
+      (nama_lengkap !== undefined ||
+        email !== undefined ||
+        bank_wallet !== undefined ||
+        nomor_rekening !== undefined)
+    ) {
       const userUpdates = {};
       if (nama_lengkap !== undefined) userUpdates.nama_lengkap = nama_lengkap.trim();
       if (email !== undefined) userUpdates.email = email.trim().toLowerCase();
       if (bank_wallet !== undefined) userUpdates.bank_wallet = bank_wallet.trim();
       if (nomor_rekening !== undefined) userUpdates.nomor_rekening = nomor_rekening.trim();
 
-      const { data: updatedUser, error: userErr } = await supabase
-        .from("users")
-        .update(userUpdates)
-        .eq("id", tx.user_id)
-        .select();
-
-      if (userErr) {
-        return res.status(400).json({ success: false, message: userErr.message });
-      }
-      if (!updatedUser || updatedUser.length === 0) {
-        return res.status(403).json({
-          success: false,
-          message: "Update user diblokir Supabase RLS! Jalankan DISABLE ROW LEVEL SECURITY di SQL Editor.",
-        });
-      }
+      await supabase.from("users").update(userUpdates).eq("id", tx.user_id);
     }
 
     const txUpdates = {};
@@ -854,27 +1542,10 @@ app.put("/api/admin/transactions/:id", async (req, res) => {
     }
     if (status_transaksi && status_transaksi !== tx.status_transaksi) {
       txUpdates.status_transaksi = status_transaksi;
-      if (status_transaksi === "COMPLETED" && !tx.waktu_kembali) {
-        txUpdates.waktu_kembali = new Date().toISOString();
-      }
     }
 
     if (Object.keys(txUpdates).length > 0) {
-      const { data: updatedTx, error: txErr } = await supabase
-        .from("transactions")
-        .update(txUpdates)
-        .eq("id", txId)
-        .select();
-
-      if (txErr) {
-        return res.status(400).json({ success: false, message: txErr.message });
-      }
-      if (!updatedTx || updatedTx.length === 0) {
-        return res.status(403).json({
-          success: false,
-          message: "Update transaksi diblokir Supabase RLS! Jalankan DISABLE ROW LEVEL SECURITY di SQL Editor.",
-        });
-      }
+      await supabase.from("transactions").update(txUpdates).eq("id", txId);
     }
 
     const live = await calculateLiveAvailability();
@@ -889,22 +1560,16 @@ app.put("/api/admin/transactions/:id", async (req, res) => {
 
 app.delete("/api/admin/transactions/:id", async (req, res) => {
   if (!verifyAdmin(req, res)) return;
-
   const txId = req.params.id;
 
   try {
-    const { data: txList, error: fetchErr } = await supabase
+    const { data: txList } = await supabase
       .from("transactions")
       .select("*")
       .eq("id", txId)
       .limit(1);
-
-    if (fetchErr) {
-      return res.status(400).json({ success: false, message: fetchErr.message });
-    }
-    if (!txList || txList.length === 0) {
+    if (!txList || txList.length === 0)
       return res.status(404).json({ success: false, message: "Transaksi tidak ditemukan." });
-    }
     const tx = txList[0];
 
     if (tx.status_transaksi === "ACTIVE") {
@@ -916,40 +1581,21 @@ app.delete("/api/admin/transactions/:id", async (req, res) => {
       await supabase.from("otp_codes").delete().eq("user_id", tx.user_id);
     }
 
-    const { data: deletedRows, error: delErr } = await supabase
-      .from("transactions")
-      .delete()
-      .eq("id", txId)
-      .select();
-
-    if (delErr) {
-      return res.status(400).json({ success: false, message: delErr.message });
-    }
-    if (!deletedRows || deletedRows.length === 0) {
-      return res.status(403).json({
-        success: false,
-        message: "Hapus diblokir Supabase RLS! Jalankan DISABLE ROW LEVEL SECURITY di SQL Editor.",
-      });
-    }
+    await supabase.from("transactions").delete().eq("id", txId);
 
     const live = await calculateLiveAvailability();
     broadcastSSE({ type: "IR_UPDATE", ...live });
 
     return res.json({ success: true, message: `Transaksi #${txId} berhasil dihapus.` });
   } catch (err) {
-    console.error("Admin Delete Error:", err);
     res.status(500).json({ success: false, message: "Gagal menghapus transaksi: " + err.message });
   }
 });
 
 app.post("/api/admin/lockers/:slot_name/unlock", async (req, res) => {
   if (!verifyAdmin(req, res)) return;
-
   const slotName = req.params.slot_name;
-  const commandPayload = `UNLOCK:${slotName}:ADMIN`;
-  mqttClient.publish(topicCmd, commandPayload);
-  console.log(`🔓 Admin Emergency Unlock Sent: ${commandPayload}`);
-
+  mqttClient.publish(topicCmd, `UNLOCK:${slotName}:ADMIN`);
   return res.json({ success: true, message: `Perintah buka pintu dikirim ke ${slotName}.` });
 });
 

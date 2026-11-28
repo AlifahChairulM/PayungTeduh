@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="id">
+
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -7,13 +8,16 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="css/style.css">
 </head>
+
 <body class="bg-mendung min-h-screen p-4 md:p-8 text-slate-800">
 
   <!-- LAYAR LOGIN ADMIN (JIKA BUKA LANGSUNG TANPA LOGIN DARI INDEX) -->
   <div id="admin-login-screen" class="min-h-[80vh] flex items-center justify-center">
     <div class="card-mendung p-6 md:p-8 rounded-2xl shadow-2xl w-full max-w-sm space-y-5">
       <div class="text-center space-y-1">
-        <div class="w-12 h-12 bg-gradient-to-br from-slate-700 to-sky-900 text-white rounded-2xl flex items-center justify-center text-2xl mx-auto mb-2 shadow-md">🛡️</div>
+        <div
+          class="w-12 h-12 bg-gradient-to-br from-slate-700 to-sky-900 text-white rounded-2xl flex items-center justify-center text-2xl mx-auto mb-2 shadow-md">
+          🛡️</div>
         <h1 class="text-xl font-bold text-slate-800">Login Admin PayungTeduh</h1>
         <p class="text-xs text-slate-500">Masukkan kata sandi admin untuk memantau loker & riwayat transaksi.</p>
       </div>
@@ -21,61 +25,97 @@
       <form onsubmit="handleAdminLogin(event)" class="space-y-4">
         <div>
           <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Password Admin</label>
-          <input type="password" id="admin-pass-input" required placeholder="Masukkan password..." class="w-full p-2.5 bg-white/90 border border-slate-300 rounded-xl text-sm outline-none focus:border-sky-700">
+          <input type="password" id="admin-pass-input" required placeholder="Masukkan password..."
+            class="w-full p-2.5 bg-white/90 border border-slate-300 rounded-xl text-sm outline-none focus:border-sky-700">
         </div>
         <p id="login-error-msg" class="text-xs font-semibold text-rose-600 hidden">❌ Password admin salah!</p>
-        <button type="submit" id="btn-admin-login" class="w-full py-2.5 bg-slate-800 text-white font-bold rounded-xl text-sm hover:bg-slate-900 transition">
+        <button type="submit" id="btn-admin-login"
+          class="w-full py-2.5 bg-slate-800 text-white font-bold rounded-xl text-sm hover:bg-slate-900 transition">
           🔐 Masuk Dashboard
         </button>
       </form>
 
       <div class="text-center pt-1">
-        <a href="index.html" class="text-xs text-slate-500 hover:text-slate-800 underline">← Kembali ke Halaman Utama</a>
+        <a href="index.html" class="text-xs text-slate-500 hover:text-slate-800 underline">← Kembali ke Halaman
+          Utama</a>
       </div>
     </div>
   </div>
 
   <!-- KONTEN UTAMA DASHBOARD ADMIN -->
   <div id="admin-dashboard-content" class="max-w-6xl mx-auto space-y-6 hidden">
-    
+
     <!-- HEADER ADMIN -->
-    <div class="card-mendung p-6 rounded-2xl shadow-lg flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+    <div
+      class="card-mendung p-6 rounded-2xl shadow-lg flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
       <div>
         <div class="flex items-center gap-2">
           <h1 class="text-2xl font-bold text-slate-800">🛡️ POV Admin - PayungTeduh</h1>
-          <span class="text-xs font-bold bg-sky-100 text-sky-800 border border-sky-200 px-2.5 py-0.5 rounded-full">Live Monitor</span>
+          <span class="text-xs font-bold bg-sky-100 text-sky-800 border border-sky-200 px-2.5 py-0.5 rounded-full">Live
+            Monitor</span>
         </div>
-        <p class="text-slate-500 text-sm mt-1">Pantau ketersediaan loker fisik, kelola penyewa aktif, dan riwayat transaksi.</p>
+        <p class="text-slate-500 text-sm mt-1">Pantau ketersediaan loker fisik, kelola penyewa aktif, dan riwayat
+          transaksi.</p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
-        <button onclick="loadDashboard()" class="px-4 py-2 bg-sky-800 text-white text-xs font-bold rounded-xl hover:bg-sky-900 transition shadow-sm">
+        <button onclick="loadDashboard()"
+          class="px-4 py-2 bg-sky-800 text-white text-xs font-bold rounded-xl hover:bg-sky-900 transition shadow-sm">
           🔄 Refresh Data
         </button>
-        <a href="index.html" class="px-4 py-2 bg-slate-200/80 text-slate-700 text-xs font-bold rounded-xl hover:bg-slate-300/80 transition">
+        <a href="index.html"
+          class="px-4 py-2 bg-slate-200/80 text-slate-700 text-xs font-bold rounded-xl hover:bg-slate-300/80 transition">
           ← Halaman User
         </a>
-        <button onclick="logoutAdmin()" class="px-4 py-2 bg-rose-600 text-white text-xs font-bold rounded-xl hover:bg-rose-700 transition shadow-sm">
+        <button onclick="logoutAdmin()"
+          class="px-4 py-2 bg-rose-600 text-white text-xs font-bold rounded-xl hover:bg-rose-700 transition shadow-sm">
           🚪 Keluar
         </button>
       </div>
     </div>
 
     <!-- NOTIFIKASI TOAST ADMIN (FIXED DI ATAS AGAR SELALU TERLIHAT) -->
-    <div id="admin-toast" class="hidden fixed top-4 right-4 z-[60] max-w-md p-4 rounded-xl text-xs font-bold shadow-lg border"></div>
+    <div id="admin-toast"
+      class="hidden fixed top-4 right-4 z-[60] max-w-md p-4 rounded-xl text-xs font-bold shadow-lg border"></div>
 
-<!-- RINGKASAN STATUS 4 LOKER & SENSOR IR -->
+    <!-- RINGKASAN STATUS 4 LOKER & SENSOR IR -->
     <div class="grid grid-cols-2 md:grid-cols-4 gap-4" id="locker-cards">
       <div class="card-mendung p-4 rounded-2xl text-center text-sm text-slate-500">Memuat data loker...</div>
     </div>
 
+    <!-- PANEL RESTOK PAYUNG & STIKER RFID SEWA -->
+    <div
+      class="card-mendung p-5 rounded-2xl shadow-lg flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+      <div>
+        <h2 class="text-base font-bold text-slate-800">🏷️ Manajemen Payung & Stiker RFID Sewa</h2>
+        <p class="text-xs text-slate-500">Perbarui payung & UID stiker RFID baru untuk slot sewa kosong setelah payung
+          lama menjadi hak milik penyewa (>10 hari).</p>
+        <div id="umbrella-rfid-list" class="flex flex-wrap gap-2 mt-2 text-[11px]"></div>
+      </div>
+      <form onsubmit="restockUmbrellaAdmin(event)" class="flex flex-wrap items-center gap-2 w-full md:w-auto">
+        <select id="restock-slot"
+          class="p-2 bg-white border border-slate-300 rounded-lg text-xs font-bold outline-none focus:border-sky-700">
+          <option value="SEWA_1">SEWA_1</option>
+          <option value="SEWA_2">SEWA_2</option>
+        </select>
+        <input type="text" id="restock-uid" required placeholder="UID RFID (mis. 61 F7 28 B5)"
+          class="p-2 bg-white border border-slate-300 rounded-lg text-xs uppercase font-mono outline-none focus:border-sky-700 w-48">
+        <button type="submit"
+          class="px-3.5 py-2 bg-sky-800 text-white text-xs font-bold rounded-lg hover:bg-sky-900 transition">
+          + Simpan Payung
+        </button>
+      </form>
+    </div>
+
     <!-- TABEL PENYEWA & PENITIP AKTIF -->
     <div class="card-mendung rounded-2xl shadow-lg overflow-hidden">
-      <div class="p-5 border-b border-slate-200/90 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+      <div
+        class="p-5 border-b border-slate-200/90 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
         <div>
           <h2 class="text-lg font-bold text-slate-800">📋 Pengguna Aktif (Sedang Sewa / Titip)</h2>
           <p class="text-xs text-slate-500">Daftar pengguna yang belum mengembalikan atau mengambil payung.</p>
         </div>
-        <span id="active-count-badge" class="bg-sky-100 text-sky-800 border border-sky-200 text-xs font-bold px-3 py-1 rounded-full">0 Aktif</span>
+        <span id="active-count-badge"
+          class="bg-sky-100 text-sky-800 border border-sky-200 text-xs font-bold px-3 py-1 rounded-full">0 Aktif</span>
       </div>
 
       <div class="overflow-x-auto">
@@ -92,7 +132,9 @@
             </tr>
           </thead>
           <tbody id="active-table-body" class="divide-y divide-slate-200/70">
-            <tr><td colspan="7" class="p-6 text-center text-slate-400">Memuat data...</td></tr>
+            <tr>
+              <td colspan="7" class="p-6 text-center text-slate-400">Memuat data...</td>
+            </tr>
           </tbody>
         </table>
       </div>
@@ -100,12 +142,14 @@
 
     <!-- TABEL RIWAYAT TRANSAKSI SELESAI -->
     <div class="card-mendung rounded-2xl shadow-lg overflow-hidden">
-      <div class="p-5 border-b border-slate-200/90 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+      <div
+        class="p-5 border-b border-slate-200/90 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
         <div>
           <h2 class="text-lg font-bold text-slate-800">🗂️ Riwayat Transaksi Selesai</h2>
           <p class="text-xs text-slate-500">50 transaksi terakhir yang sudah dikembalikan/diambil.</p>
         </div>
-        <input type="text" id="search-history" onkeyup="filterHistory()" placeholder="Cari nama / email..." class="p-2 bg-white/90 border border-slate-300 rounded-lg text-xs outline-none focus:border-sky-700 w-full sm:w-56">
+        <input type="text" id="search-history" onkeyup="filterHistory()" placeholder="Cari nama / email..."
+          class="p-2 bg-white/90 border border-slate-300 rounded-lg text-xs outline-none focus:border-sky-700 w-full sm:w-56">
       </div>
 
       <div class="overflow-x-auto">
@@ -124,7 +168,9 @@
             </tr>
           </thead>
           <tbody id="history-table-body" class="divide-y divide-slate-100">
-            <tr><td colspan="9" class="p-6 text-center text-slate-400">Memuat riwayat...</td></tr>
+            <tr>
+              <td colspan="9" class="p-6 text-center text-slate-400">Memuat riwayat...</td>
+            </tr>
           </tbody>
         </table>
       </div>
@@ -133,11 +179,13 @@
   </div>
 
   <!-- MODAL EDIT TRANSAKSI & DATA PENGGUNA -->
-  <div id="edit-modal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm hidden items-center justify-center p-4 z-50">
+  <div id="edit-modal"
+    class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm hidden items-center justify-center p-4 z-50">
     <div class="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
       <div class="flex justify-between items-center border-b border-slate-100 pb-3">
         <h3 class="font-bold text-slate-800 text-base">✏️ Edit Transaksi #<span id="edit-tx-label"></span></h3>
-        <button type="button" onclick="closeEditModal()" class="text-slate-400 hover:text-slate-700 text-sm font-bold">✕</button>
+        <button type="button" onclick="closeEditModal()"
+          class="text-slate-400 hover:text-slate-700 text-sm font-bold">✕</button>
       </div>
 
       <form onsubmit="submitEditTransaction(event)" class="space-y-3 text-xs">
@@ -145,35 +193,42 @@
 
         <div>
           <label class="block font-bold text-slate-600 uppercase mb-1">Nama Lengkap</label>
-          <input type="text" id="edit-nama" required class="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm outline-none focus:border-blue-600">
+          <input type="text" id="edit-nama" required
+            class="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm outline-none focus:border-blue-600">
         </div>
 
         <div>
           <label class="block font-bold text-slate-600 uppercase mb-1">Email</label>
-          <input type="email" id="edit-email" required class="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm outline-none focus:border-blue-600">
+          <input type="email" id="edit-email" required
+            class="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm outline-none focus:border-blue-600">
         </div>
 
         <div class="grid grid-cols-2 gap-2">
           <div>
             <label class="block font-bold text-slate-600 uppercase mb-1">Metode / Bank</label>
-            <input type="text" id="edit-bank" required class="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm outline-none focus:border-blue-600">
+            <input type="text" id="edit-bank" required
+              class="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm outline-none focus:border-blue-600">
           </div>
           <div>
             <label class="block font-bold text-slate-600 uppercase mb-1">No. Rekening / HP</label>
-            <input type="text" id="edit-norek" required class="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm outline-none focus:border-blue-600">
+            <input type="text" id="edit-norek" required
+              class="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm outline-none focus:border-blue-600">
           </div>
         </div>
 
         <div>
           <label class="block font-bold text-slate-600 uppercase mb-1">Batas Waktu (Tenggat)</label>
-          <input type="datetime-local" id="edit-tenggat" class="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm outline-none focus:border-blue-600">
+          <input type="datetime-local" id="edit-tenggat"
+            class="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm outline-none focus:border-blue-600">
         </div>
 
         <div class="flex justify-end gap-2 pt-3 border-t border-slate-100">
-          <button type="button" onclick="closeEditModal()" class="px-4 py-2 bg-slate-100 text-slate-700 font-bold rounded-xl hover:bg-slate-200 transition">
+          <button type="button" onclick="closeEditModal()"
+            class="px-4 py-2 bg-slate-100 text-slate-700 font-bold rounded-xl hover:bg-slate-200 transition">
             Batal
           </button>
-          <button type="submit" id="btn-save-edit" class="px-4 py-2 bg-blue-600 text-white font-bold rounded-xl hover:bg-blue-700 transition">
+          <button type="submit" id="btn-save-edit"
+            class="px-4 py-2 bg-blue-600 text-white font-bold rounded-xl hover:bg-blue-700 transition">
             💾 Simpan Perubahan
           </button>
         </div>
@@ -273,7 +328,7 @@
         sessionStorage.setItem('payungteduh_admin_pass', pass);
         showDashboardUI();
       } else {
-          errorEl.innerText = result.unauthorized
+        errorEl.innerText = result.unauthorized
           ? '❌ Password admin salah!'
           : `❌ ${result.message}`;
         errorEl.classList.remove('hidden');
@@ -304,8 +359,8 @@
         const data = await safeFetchJSON(`${API_URL}/admin/dashboard`, {
           headers: { 'x-admin-password': password }
         },
-        8000
-      );
+          8000
+        );
 
         if (!data.success) {
           return { ok: false, unauthorized: false, message: data.message || 'Gagal memuat dashboard.' };
@@ -313,6 +368,7 @@
 
         allTransactions = data.transactions || [];
         renderLockers(data.lockers, data.irState || {});
+        renderUmbrellas(data.umbrellas || []);
         renderTransactions(allTransactions);
         return { ok: true };
       } catch (err) {
@@ -389,9 +445,74 @@
       }).join('');
     }
 
+    function renderUmbrellas(umbrellas) {
+      const box = document.getElementById('umbrella-rfid-list');
+      if (!box) return;
+      if (!Array.isArray(umbrellas) || umbrellas.length === 0) {
+        box.innerHTML = '<span class="text-slate-400">Belum ada data stiker RFID.</span>';
+        return;
+      }
+      box.innerHTML = umbrellas.map(u => {
+        const badge = u.status === 'FORFEITED'
+          ? 'bg-rose-100 text-rose-700 border-rose-200'
+          : u.status === 'RENTED'
+            ? 'bg-amber-100 text-amber-800 border-amber-200'
+            : 'bg-emerald-100 text-emerald-800 border-emerald-200';
+        return `<span class="px-2.5 py-1 rounded-full border font-mono font-bold ${badge}">${u.rfid_uid} (${u.slot_name || 'NON-SLOT'} • ${u.status})</span>`;
+      }).join('');
+    }
+
+    async function restockUmbrellaAdmin(e) {
+      e.preventDefault();
+      const savedPass = sessionStorage.getItem('payungteduh_admin_pass');
+      const slot_name = document.getElementById('restock-slot').value;
+      const rfid_uid = document.getElementById('restock-uid').value.trim().toUpperCase();
+
+      try {
+        const data = await safeFetchJSON(`${API_URL}/admin/umbrellas/restock`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-admin-password': savedPass
+          },
+          body: JSON.stringify({ slot_name, rfid_uid })
+        });
+        showToast(data.message, data.success);
+        if (data.success) {
+          document.getElementById('restock-uid').value = '';
+          loadDashboard();
+        }
+      } catch (err) {
+        showToast(err.message, false);
+      }
+    }
+
+    async function redeemTitipTransaction(txId) {
+      if (!confirm('Konfirmasi user sudah membayar denda Rp 3.000 + tebusan Rp 10.000 (Total Rp 13.000)?')) return;
+      const savedPass = sessionStorage.getItem('payungteduh_admin_pass');
+      try {
+        const data = await safeFetchJSON(`${API_URL}/admin/transactions/${txId}`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-admin-password': savedPass
+          },
+          body: JSON.stringify({ action: 'REDEEM' })
+        });
+        showToast(data.message, data.success);
+        if (data.success) loadDashboard();
+      } catch (err) {
+        showToast(err.message, false);
+      }
+    }
+
     function renderTransactions(transactions) {
-      const active = transactions.filter(t => t.status_transaksi === 'ACTIVE');
-      completedTransactions = transactions.filter(t => t.status_transaksi !== 'ACTIVE');
+      const active = transactions.filter(
+        t => t.status_transaksi === 'ACTIVE' || t.status_transaksi === 'CONFISCATED'
+      );
+      completedTransactions = transactions.filter(
+        t => t.status_transaksi !== 'ACTIVE' && t.status_transaksi !== 'CONFISCATED'
+      );
 
       document.getElementById('active-count-badge').innerText = `${active.length} Aktif`;
 
@@ -402,8 +523,21 @@
         activeBody.innerHTML = active.map(t => {
           const u = t.users || {};
           const l = t.lockers || {};
+          const penalty = t.penalty_preview || {};
+          const isConfiscated = t.status_transaksi === 'CONFISCATED' || penalty.isConfiscated;
           const isLate = new Date() > new Date(t.waktu_tenggat);
           const safeId = String(t.id);
+
+          let statusBadge = '';
+          if (isConfiscated) {
+            statusBadge = `<span class="inline-block text-[10px] bg-rose-100 text-rose-700 font-bold px-1.5 py-0.5 rounded">DIAMANKAN (TEBUS Rp 13.000)</span>`;
+          } else if (isLate) {
+            statusBadge = `<span class="inline-block text-[10px] bg-amber-100 text-amber-800 font-bold px-1.5 py-0.5 rounded">TELAT ${penalty.hariTerlambat || 1} HARI • DENDA ${formatRupiah(penalty.denda || 0)}</span>`;
+          }
+
+          const completeButton = isConfiscated
+            ? `<button type="button" onclick="redeemTitipTransaction('${safeId}')" class="px-2.5 py-1.5 bg-amber-600 text-white text-[11px] font-bold rounded-lg hover:bg-amber-700 transition" title="Konfirmasi Tebus Rp 13.000">💰 Tebus Rp 13.000</button>`
+            : `<button type="button" onclick="forceCompleteTransaction('${safeId}')" class="px-2.5 py-1.5 bg-emerald-600 text-white text-[11px] font-bold rounded-lg hover:bg-emerald-700 transition" title="Selesaikan Transaksi">✓ Selesai</button>`;
 
           return `
             <tr class="hover:bg-slate-50 transition">
@@ -429,12 +563,10 @@
                 <div class="${isLate ? 'text-red-600 font-bold' : 'text-slate-700'}">
                   <span class="font-semibold">Tenggat:</span> ${formatDate(t.waktu_tenggat)}
                 </div>
-                ${isLate ? '<span class="inline-block text-[10px] bg-red-100 text-red-700 font-bold px-1.5 py-0.5 rounded">TERLAMBAT</span>' : ''}
+                ${statusBadge}
               </td>
               <td class="p-3.5 text-right whitespace-nowrap space-x-1">
-                <button type="button" onclick="forceCompleteTransaction('${safeId}')" class="px-2.5 py-1.5 bg-emerald-600 text-white text-[11px] font-bold rounded-lg hover:bg-emerald-700 transition" title="Selesaikan Transaksi">
-                  ✓ Selesai
-                </button>
+                ${completeButton}
                 <button type="button" onclick="openEditModal('${safeId}')" class="px-2.5 py-1.5 bg-amber-500 text-white text-[11px] font-bold rounded-lg hover:bg-amber-600 transition" title="Edit Data">
                   ✏️ Edit
                 </button>
@@ -462,6 +594,13 @@
         const l = t.lockers || {};
         const safeId = String(t.id);
         const shortId = safeId.length > 8 ? safeId.slice(0, 8) + '…' : safeId;
+        const isForfeited = t.status_transaksi === 'FORFEITED';
+        const dendaText = Number(t.denda_amount) > 0
+          ? `<div class="text-[10px] text-rose-600 font-semibold">Denda: ${formatRupiah(t.denda_amount)}</div>`
+          : '';
+        const historyBadge = isForfeited
+          ? `<span class="text-[11px] font-bold bg-rose-100 text-rose-700 px-2 py-0.5 rounded-full">HANGUS (&gt;10 HARI)</span>`
+          : `<span class="text-[11px] font-bold bg-slate-100 text-slate-600 px-2 py-0.5 rounded-full">SELESAI</span>`;
 
         return `
           <tr class="hover:bg-slate-50 transition">
@@ -476,12 +615,13 @@
               ${formatDate(t.created_at)}
             </td>
             <td class="p-3.5 text-xs text-slate-700 font-medium">
-              ${formatDate(t.waktu_kembali || t.last_status_change)}
+              ${formatDate(t.waktu_kembali || t.waktu_selesai || t.last_status_change)}
             </td>
-            <td class="p-3.5 text-xs font-semibold text-slate-700">${formatRupiah(t.total_bayar)}</td>
-            <td class="p-3.5">
-              <span class="text-[11px] font-bold bg-slate-100 text-slate-600 px-2 py-0.5 rounded-full">SELESAI</span>
+            <td class="p-3.5 text-xs font-semibold text-slate-700">
+              ${formatRupiah(t.total_bayar)}
+              ${dendaText}
             </td>
+            <td class="p-3.5">${historyBadge}</td>
             <td class="p-3.5 text-right whitespace-nowrap space-x-1">
               <button type="button" onclick="openEditModal('${safeId}')" class="px-2 py-1 bg-slate-100 text-slate-700 text-[11px] font-bold rounded-lg hover:bg-amber-100 hover:text-amber-700 transition" title="Edit Data">
                 ✏️
@@ -644,4 +784,5 @@
     });
   </script>
 </body>
+
 </html>

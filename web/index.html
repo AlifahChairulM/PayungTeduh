@@ -108,7 +108,23 @@
         </div>
         <div>
           <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Email Aktif</label>
-          <input type="email" id="email" required placeholder="nama@email.com" class="w-full p-2.5 bg-white/90 border border-slate-300 rounded-lg text-sm outline-none focus:border-sky-700">
+          <div class="flex gap-2">
+            <input type="email" id="email" required placeholder="nama@email.com" onchange="resetEmailVerification()" class="w-full p-2.5 bg-white/90 border border-slate-300 rounded-lg text-sm outline-none focus:border-sky-700">
+            <button type="button" id="btn-send-email-verify" onclick="requestEmailVerification()" class="px-3 py-2 bg-slate-800 text-white rounded-lg text-xs font-bold hover:bg-slate-900 whitespace-nowrap">
+              Verifikasi
+            </button>
+          </div>
+          <p id="email-verified-badge" class="hidden text-[11px] font-bold text-emerald-700 mt-1">✅ Email terverifikasi aktif</p>
+
+          <div id="email-otp-verify-box" class="hidden mt-2 p-2.5 bg-sky-50 border border-sky-200 rounded-lg space-y-2">
+            <p class="text-[11px] text-sky-900 font-semibold">Masukkan 4 digit kode yang dikirim ke email Anda:</p>
+            <div class="flex gap-2">
+              <input type="text" id="email-verify-otp" inputmode="numeric" maxlength="4" placeholder="4 Digit" class="w-full p-2 bg-white border border-slate-300 rounded-lg text-sm text-center font-mono tracking-widest outline-none focus:border-sky-700">
+              <button type="button" id="btn-confirm-email-verify" onclick="confirmEmailVerification()" class="px-3 py-2 bg-teal-700 text-white rounded-lg text-xs font-bold hover:bg-teal-800 whitespace-nowrap">
+                Konfirmasi
+              </button>
+            </div>
+          </div>
         </div>
         <div class="grid grid-cols-2 gap-2">
           <div>
@@ -252,6 +268,14 @@
         <button type="button" id="btn-verify-titip" onclick="verifyOTP(event, 'TITIP', 'retrieve-email', 'retrieve-otp')" class="w-full py-3 bg-teal-700 text-white font-bold rounded-xl shadow hover:bg-teal-800 transition">
           Verifikasi & Buka Loker
         </button>
+
+        <div id="confiscated-notice-box" class="hidden p-3.5 bg-amber-50 border border-amber-300 rounded-xl space-y-2 text-xs text-amber-950">
+          <p class="font-bold text-rose-700">⛔ Payung Pribadi Diamankan oleh Admin</p>
+          <p>Masa penitipan (24 jam) dan batas denda 3 hari telah berakhir. Untuk menebus payung (<b>Denda Rp 3.000 + Tebusan Rp 10.000 = Rp 13.000</b>), silakan hubungi Admin:</p>
+          <a href="https://wa.me/6288805598510?text=Halo%20Admin%20PayungTeduh,%20saya%20ingin%20melunasi%20denda%20dan%20menebus%20payung%20titipan%20saya." target="_blank" rel="noopener noreferrer" class="block w-full py-2 text-center bg-emerald-600 text-white font-bold rounded-lg hover:bg-emerald-700 transition">
+            💬 Hubungi Admin via WhatsApp (Tebus Rp 13.000)
+          </a>
+        </div>
       </div>
     </div> 
 
