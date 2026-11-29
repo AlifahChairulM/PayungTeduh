@@ -11,6 +11,7 @@ const mailTransporter = nodemailer.createTransport({
   host: process.env.SMTP_HOST || "smtp.gmail.com",
   port: Number(process.env.SMTP_PORT || 465),
   secure: Number(process.env.SMTP_PORT || 465) === 465,
+  family: 4,
   auth: {
     user: process.env.SMTP_USER,
     pass: process.env.SMTP_PASS,
@@ -1597,6 +1598,10 @@ app.post("/api/admin/lockers/:slot_name/unlock", async (req, res) => {
   const slotName = req.params.slot_name;
   mqttClient.publish(topicCmd, `UNLOCK:${slotName}:ADMIN`);
   return res.json({ success: true, message: `Perintah buka pintu dikirim ke ${slotName}.` });
+});
+
+app.get("/health", (req, res) => {
+  res.status(200).json({ status: "OK", uptime: process.uptime() });
 });
 
 const PORT = process.env.PORT || 3000;
