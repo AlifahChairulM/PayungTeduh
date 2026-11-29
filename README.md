@@ -1,6 +1,16 @@
 # PayungTeduh — Sistem Loker Payung Otomatis Berbasis IoT
 
 **Tema Proyek:** Smart Umbrella Sharing Locker
+**Nama Kelompok:** PUTIH BERSIH (17)
+
+## Identitas Anggota Kelompok
+
+| No | Nama Lengkap | NIM |
+| :---: | :--- | :---: | :---: |
+| 1 | Bylbiss El Haqqie      | 123240003 |
+| 2 | Alifah Chairul Munawar | 123240234 |
+| 3 | Shientya Belva         | 123240042 |
+| 4 | Muthia Umairah         | 123240109 |
 
 ## Gambaran Umum Proyek
 
